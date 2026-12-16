@@ -8,13 +8,13 @@ I use one always-on worker with the `Dockerfile` and `requirements.txt` in my re
 
 | Railway variable | What I use |
 | --- | --- |
-| `CHANNEL_NAME` | My list of Picarto names, e.g. `NameOne,NameTwo`. |
-| `DISCORD_WEBHOOK_URL` | My Discord webhook for stream alerts. |
-| `DASHBOARD_PASSWORD` | A unique password of at least 16 characters. I leave it blank if I only want alerts and history. |
-| `PORT` | `8080` by default. I use the same port for my Railway domain. |
-| `DISPLAY_TIMEZONE` | `Australia/Sydney` by default. I can also switch to UTC on the dashboard. |
-| `CHECK_INTERVAL_SECONDS` | I check Picarto every `60` seconds by default. |
-| `OFFLINE_CONFIRMATIONS` | I wait for `2` consecutive offline checks by default. A failed check doesn't count. |
+| `CHANNEL_NAME` | List of Picarto names, e.g. `NameOne,NameTwo`. |
+| `DISCORD_WEBHOOK_URL` | Discord webhook for stream alerts. |
+| `DASHBOARD_PASSWORD` | A unique password of at least 16 characters. Leave it blank only if you want alerts and history. |
+| `PORT` | `8080` by default. I use the same port for my Railway domain (8080). |
+| `DISPLAY_TIMEZONE` | `Australia/Sydney` by default. Can also be switched to UTC on the dashboard. |
+| `CHECK_INTERVAL_SECONDS` | Check Picarto every `60` seconds by default. |
+| `OFFLINE_CONFIRMATIONS` | Wait for `2` consecutive offline checks by default. A failed check doesn't count. |
 
 To add another streamer, just put a comma and their name at the end of `CHANNEL_NAME`, then redeploy (e.g. "Streamer1,Streamer2").
 
