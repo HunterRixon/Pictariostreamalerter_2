@@ -1,13 +1,13 @@
-"""One transaction per observation. Discord delivery is independent of recording."""
+"""Keep track of when each streamer goes live and how long they stream for."""
+
 import sqlite3
 from dataclasses import dataclass
 from pathlib import Path
 
-from workbook import read_history
-
 
 @dataclass(frozen=True)
 class Status:
+    # The only thing I need from Picarto every time is whether they're online. The rest can be missing, even when they're live.
     online: bool
     title: str | None = None
     category: str | None = None
@@ -20,6 +20,7 @@ class Status:
 def connect(path: Path | str):
     db = sqlite3.connect(path, timeout=10)
     db.row_factory = sqlite3.Row
+    # One row per stream. Keep updating it until there's an end time. one_active stops me opening a second stream for the same channel.
     db.executescript("""
         PRAGMA synchronous=FULL;
         CREATE TABLE IF NOT EXISTS streams (
@@ -43,52 +44,28 @@ def connect(path: Path | str):
         );
         CREATE UNIQUE INDEX IF NOT EXISTS one_active ON streams(channel) WHERE ended IS NULL;
         CREATE INDEX IF NOT EXISTS waiting ON streams(retry_at) WHERE pending=1;
-        CREATE TABLE IF NOT EXISTS report (
-            id INTEGER PRIMARY KEY CHECK(id=1),
-            destination TEXT, message_id TEXT, published TEXT,
-            attempts INTEGER NOT NULL DEFAULT 0,
-            retry_at INTEGER NOT NULL DEFAULT 0
-        );
-        INSERT OR IGNORE INTO report(id) VALUES(1);
     """)
     return db
 
 
-def import_history(db, path):
-    rows = read_history(path)  # Validate every row before writing any of them.
-    before = db.total_changes
-    with db:
-        db.executemany("""
-            INSERT INTO streams(channel,started,ended,notes)
-            VALUES(?,?,?,'Imported UTC times')
-            ON CONFLICT(channel,started) DO NOTHING
-        """, rows)
-    return db.total_changes - before
-
-
-def completed(db):
-    return db.execute("""
-        SELECT channel, started, ended, title, category, peak,
-               1.0 * viewer_total / NULLIF(samples, 0) AS average, notes
-        FROM streams WHERE ended IS NOT NULL ORDER BY started DESC, id DESC
-    """).fetchall()
-
-
 def note(text, message):
+    # Only mention gaps once, even if there were several during the stream.
     if message in text:
         return text
     return (text + ". " if text else "") + message
 
 
 def observe(db, channel, status, now, interval, confirmations, known_offline=False):
-    """Only call with a validated Picarto response. Timestamps are Unix seconds."""
+    """Record one successful Picarto check. Timestamps are in Unix seconds."""
     with db:
         row = db.execute("SELECT * FROM streams WHERE channel=? AND ended IS NULL",
                          (channel,)).fetchone()
         if not row:
             if not status.online:
                 return
+            # If they're already live the first time I check, I've got no idea how long they've actually been streaming for.
             notes = "" if known_offline else "Already live at first check"
+            # pending tells the watcher there's an alert to send. The stream still gets saved even if Discord is down.
             db.execute("""
                 INSERT INTO streams(channel, started, last_live, notes, pending)
                 VALUES(?,?,?,?,1)
@@ -99,16 +76,18 @@ def observe(db, channel, status, now, interval, confirmations, known_offline=Fal
         else:
             event = None
 
-        # A lengthy outage can otherwise add hours to a stream that ended earlier.
         gap = now - row["last_live"] > 3 * interval
         notes = row["notes"]
         if status.online:
+            # They could've stopped and started again during the gap. There's no way to tell, so just make a note of it.
             if gap:
                 notes = note(notes, "Gap between live checks")
             v = status.viewers
             peak = row["peak"]
+            # Zero viewers counts towards the average. A missing viewer count doesn't.
             if v is not None:
                 peak = max(peak or 0, v)
+            # If they're back before I can confirm they've gone offline, clear the misses and carry on with the same stream.
             db.execute("""
                 UPDATE streams SET last_live=?, first_offline=NULL, misses=0,
                     title=COALESCE(?, title), category=COALESCE(?, category),
@@ -120,16 +99,17 @@ def observe(db, channel, status, now, interval, confirmations, known_offline=Fal
                   status.preview, v, peak, v or 0, int(v is not None), notes, row["id"]))
             return event
 
-        # Record the first valid offline result. A second check confirms it,
-        # without adding the confirmation delay to the duration.
+        # Say Picarto shows them as offline at 8:01 and confirms it at 8:02. I still want 8:01 as the end time.
         first = row["first_offline"] if row["first_offline"] is not None else now
         if row["misses"] + 1 < confirmations:
             db.execute("UPDATE streams SET first_offline=?, misses=misses+1 WHERE id=?",
                        (first, row["id"]))
             return
+        # If the bot was down for hours, counting all of that as streaming time seems a bit much. Use one interval after the last live check.
         if first - row["last_live"] > 3 * interval:
             first = row["last_live"] + interval
             notes = note(notes, "End estimated after a gap in checks")
+        # Keep the Discord message ID so I can update the original alert.
         db.execute("""
             UPDATE streams SET ended=?, notes=?, pending=1, attempts=0, retry_at=0,
                 first_offline=NULL, misses=0 WHERE id=?
